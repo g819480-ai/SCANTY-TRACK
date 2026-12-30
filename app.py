@@ -110,8 +110,8 @@ DASHBOARD = STYLE + """
 </div>
 
 <div class="card">
-<h2>04 — Authorized GPS</h2>
-<p>Location sharing from a device with owner permission.</p>
+<h2>04 — Phone Recovery Centre</h2>
+<p>Official Android and iPhone recovery services and GPS tools.</p>
 <a href="/gps">Open tool →</a>
 </div>
 
@@ -480,50 +480,186 @@ def ip():
 @login_required
 def gps():
     content = """
+    <style>
+    .recovery-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 16px;
+        margin: 20px 0;
+    }
+
+    .recovery-card {
+        background: #102b49;
+        border: 1px solid #23415f;
+        border-radius: 14px;
+        padding: 18px;
+    }
+
+    .recovery-card h3 {
+        color: #38bdf8;
+        margin-top: 0;
+    }
+
+    .recovery-card p {
+        color: #c1d4e8;
+        line-height: 1.6;
+    }
+
+    .recovery-link {
+        display: inline-block;
+        background: #0284c7;
+        color: white;
+        padding: 12px 15px;
+        border-radius: 9px;
+        font-weight: bold;
+        margin-top: 8px;
+    }
+
+    .gps-result {
+        background: #0b1d31;
+        padding: 16px;
+        border-radius: 10px;
+        margin-top: 15px;
+        line-height: 1.8;
+        overflow-wrap: anywhere;
+    }
+
+    .recovery-warning {
+        background: #172e45;
+        border: 1px solid #315675;
+        padding: 15px;
+        border-radius: 10px;
+        margin-top: 20px;
+        line-height: 1.7;
+        color: #cce6ff;
+    }
+    </style>
+
+    <h2>Phone Recovery Centre</h2>
+
     <p>
-    Request the current device's location. The device owner must approve
-    the browser permission request.
+    Recover missing Android and iPhone devices through their
+    official location services.
     </p>
 
-    <button onclick="getLocation()">Request Device Location</button>
+    <div class="recovery-grid">
 
-    <div id="gpsresult" class="result">
-    No location requested yet.
+        <div class="recovery-card">
+            <h3>Android Recovery</h3>
+
+            <p>
+            Use Google Find Hub to locate an eligible missing
+            Android phone, play a sound, secure it or erase it.
+            </p>
+
+            <a class="recovery-link"
+               href="https://android.com/find"
+               target="_blank"
+               rel="noopener noreferrer">
+               Open Google Find Hub ↗
+            </a>
+        </div>
+
+        <div class="recovery-card">
+            <h3>iPhone Recovery</h3>
+
+            <p>
+            Use Apple Find My to locate an eligible missing
+            iPhone, mark it as lost or erase it.
+            </p>
+
+            <a class="recovery-link"
+               href="https://www.icloud.com/find"
+               target="_blank"
+               rel="noopener noreferrer">
+               Open Apple Find My ↗
+            </a>
+        </div>
+
+    </div>
+
+    <h3>GPS Device Test</h3>
+
+    <p>
+    This reads the GPS position of the device currently
+    opening SCANTY TRACK. It does not locate another phone.
+    </p>
+
+    <button type="button" onclick="getLocation()">
+        Read Current Device GPS
+    </button>
+
+    <div id="gpsresult" class="gps-result" aria-live="polite">
+        No GPS reading yet.
+    </div>
+
+    <div class="recovery-warning">
+        <strong>Location information:</strong>
+        Real GPS coordinates must come from the device or
+        an authorized location service. SCANTY TRACK cannot
+        independently force a missing phone to reveal its
+        GPS position. Never enter your Google or Apple
+        password into this platform.
     </div>
 
     <script>
-    function getLocation(){
-      const box=document.getElementById("gpsresult");
+    function getLocation() {
+        const box = document.getElementById("gpsresult");
 
-      if(!navigator.geolocation){
-        box.textContent="Geolocation is not supported.";
-        return;
-      }
+        if (!navigator.geolocation) {
+            box.textContent =
+                "GPS is not supported by this browser.";
+            return;
+        }
 
-      box.textContent="Waiting for permission...";
+        box.textContent = "Requesting device location...";
 
-      navigator.geolocation.getCurrentPosition(function(pos){
-        box.textContent="Latitude: "+pos.coords.latitude+
-          " | Longitude: "+pos.coords.longitude+
-          " | Accuracy: "+pos.coords.accuracy+" metres. "+
-          "This result is displayed locally and is not uploaded.";
-      },function(err){
-        box.textContent="Location unavailable: "+err.message;
-      },{
-        enableHighAccuracy:true,
-        timeout:15000,
-        maximumAge:0
-      });
+        navigator.geolocation.getCurrentPosition(
+            function(position) {
+                const latitude = position.coords.latitude;
+                const longitude = position.coords.longitude;
+                const accuracy = position.coords.accuracy;
+
+                box.replaceChildren();
+
+                const details = document.createElement("p");
+
+                details.textContent =
+                    "Latitude: " + latitude +
+                    "\\nLongitude: " + longitude +
+                    "\\nAccuracy: approximately " +
+                    Math.round(accuracy) + " metres.";
+
+                const map = document.createElement("a");
+
+                map.href =
+                    "https://www.google.com/maps?q=" +
+                    encodeURIComponent(latitude + "," + longitude);
+
+                map.target = "_blank";
+                map.rel = "noopener noreferrer";
+                map.textContent = "Open coordinates in Google Maps";
+
+                box.appendChild(details);
+                box.appendChild(map);
+            },
+
+            function(error) {
+                box.textContent =
+                    "GPS unavailable: " + error.message;
+            },
+
+            {
+                enableHighAccuracy: true,
+                timeout: 20000,
+                maximumAge: 0
+            }
+        );
     }
     </script>
-
-    <p class="muted">
-    Requires HTTPS and explicit browser permission.
-    Coordinates are not sent to the server.
-    </p>
     """
 
-    return page("Authorized GPS", content)
+    return page("Phone Recovery Centre", content)
 
 
 @app.route("/osint", methods=["GET", "POST"])
