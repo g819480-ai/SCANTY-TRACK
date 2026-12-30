@@ -6,7 +6,6 @@ import ipaddress
 import secrets
 import hmac
 import socket
-from math import isfinite
 from datetime import datetime, timezone
 from functools import wraps
 from urllib.parse import quote
@@ -19,7 +18,7 @@ from phonenumbers import carrier, geocoder, number_type, PhoneNumberType
 
 from flask import (
     Flask, request, session, redirect, url_for,
-    render_template_string, send_file, abort, jsonify
+    render_template_string, send_file, abort
 )
 
 from stolen_investigation import stolen_bp
@@ -599,8 +598,8 @@ def gps():
     <div class="recovery-warning">
         <strong>Location information:</strong>
         You must approve the browser's location request.
-        Coordinates are sent to SCANTY TRACK and OpenStreetMap
-        to identify the mapped place. The result is an estimate
+        Coordinates are sent directly from this browser to the
+        BigDataCloud reverse-geocoding service. The result is an estimate
         based on map data, not proof of an exact address.
         This does not secretly locate another phone or bypass
         its security. Never enter your Google or Apple password
@@ -608,8 +607,7 @@ def gps():
     </div>
 
     <p class="muted">
-    Place identification uses OpenStreetMap data.
-    © OpenStreetMap contributors.
+    Place identification is provided by BigDataCloud.
     </p>
 
     <script>
@@ -618,14 +616,13 @@ def gps():
         const button = document.getElementById("gpsbutton");
 
         if (!navigator.geolocation) {
-            box.textContent =
-                "GPS is not supported by this browser.";
+            box.textContent = "GPS is not supported by this browser.";
             return;
         }
 
         button.disabled = true;
         button.textContent = "Reading GPS...";
-        box.textContent = "Requesting device location permission...";
+        box.textContent = "Requesting location permission...";
 
         navigator.geolocation.getCurrentPosition(
             async function(position) {
@@ -633,36 +630,38 @@ def gps():
                 const longitude = position.coords.longitude;
                 const accuracy = position.coords.accuracy;
 
-                box.textContent =
-                    "GPS received. Identifying the nearest mapped place...";
+                box.textContent = "Identifying your mapped location...";
 
                 try {
-                    const response = await fetch("/reverse-geocode", {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json"
-                        },
-                        body: JSON.stringify({
-                            latitude: latitude,
-                            longitude: longitude
-                        })
+                    const params = new URLSearchParams({
+                        latitude: latitude,
+                        longitude: longitude,
+                        localityLanguage: "en"
                     });
+
+                    const response = await fetch(
+                        "https://api.bigdatacloud.net/data/reverse-geocode-client?" +
+                        params.toString()
+                    );
+
+                    if (!response.ok) {
+                        throw new Error("Map service returned HTTP " + response.status);
+                    }
 
                     const data = await response.json();
 
                     box.replaceChildren();
 
                     function addLine(label, value) {
-                        const line = document.createElement("p");
+                        const p = document.createElement("p");
                         const strong = document.createElement("strong");
 
                         strong.textContent = label + ": ";
-                        line.appendChild(strong);
-                        line.appendChild(
+                        p.appendChild(strong);
+                        p.appendChild(
                             document.createTextNode(value || "Unavailable")
                         );
-
-                        box.appendChild(line);
+                        box.appendChild(p);
                     }
 
                     addLine("Latitude", latitude.toFixed(6));
@@ -671,25 +670,14 @@ def gps():
                         "GPS accuracy",
                         "Approximately " + Math.round(accuracy) + " metres"
                     );
-
-                    if (data.success) {
-                        addLine("Nearest place", data.place);
-                        addLine("District / area", data.district);
-                        addLine("Region", data.region);
-                        addLine("Country", data.country);
-                    } else {
-                        addLine(
-                            "Place identification",
-                            data.error || "Could not identify the mapped place."
-                        );
-                    }
+                    addLine("Town / city", data.city || data.locality);
+                    addLine("Locality", data.locality);
+                    addLine("Region", data.principalSubdivision);
+                    addLine("Country", data.countryName);
 
                     const map = document.createElement("a");
-
-                    map.href =
-                        "https://www.google.com/maps?q=" +
+                    map.href = "https://www.google.com/maps?q=" +
                         encodeURIComponent(latitude + "," + longitude);
-
                     map.target = "_blank";
                     map.rel = "noopener noreferrer";
                     map.textContent = "Open actual GPS coordinates in Google Maps";
@@ -699,9 +687,8 @@ def gps():
 
                 } catch (error) {
                     box.textContent =
-                        "GPS was received, but place identification failed. " +
-                        "Coordinates: " + latitude.toFixed(6) + ", " +
-                        longitude.toFixed(6);
+                        "GPS succeeded, but place identification failed: " +
+                        error.message;
                 } finally {
                     button.disabled = false;
                     button.textContent = "Read GPS & Identify Place";
@@ -709,9 +696,7 @@ def gps():
             },
 
             function(error) {
-                box.textContent =
-                    "GPS unavailable: " + error.message;
-
+                box.textContent = "GPS unavailable: " + error.message;
                 button.disabled = false;
                 button.textContent = "Read GPS & Identify Place";
             },
@@ -727,101 +712,6 @@ def gps():
     """
 
     return page("Phone Recovery Centre", content)
-
-
-@app.route("/reverse-geocode", methods=["POST"])
-@login_required
-def reverse_geocode():
-    data = request.get_json(silent=True) or {}
-
-    try:
-        latitude = float(data.get("latitude"))
-        longitude = float(data.get("longitude"))
-
-        if not isfinite(latitude) or not isfinite(longitude):
-            raise ValueError()
-
-        if not -90 <= latitude <= 90:
-            raise ValueError()
-
-        if not -180 <= longitude <= 180:
-            raise ValueError()
-
-    except (TypeError, ValueError):
-        return jsonify({
-            "success": False,
-            "error": "Invalid GPS coordinates."
-        }), 400
-
-    try:
-        response = requests.get(
-            "https://nominatim.openstreetmap.org/reverse",
-            params={
-                "format": "jsonv2",
-                "lat": latitude,
-                "lon": longitude,
-                "zoom": 10,
-                "addressdetails": 1,
-                "accept-language": "en"
-            },
-            headers={
-                "User-Agent": "SCANTY-TRACK/1.0 (GPS place identification)"
-            },
-            timeout=12
-        )
-
-        response.raise_for_status()
-        result = response.json()
-
-        address = result.get("address") or {}
-
-        place = (
-            address.get("city")
-            or address.get("town")
-            or address.get("village")
-            or address.get("municipality")
-            or address.get("suburb")
-            or address.get("hamlet")
-            or address.get("county")
-            or "Not identified"
-        )
-
-        district = (
-            address.get("state_district")
-            or address.get("district")
-            or address.get("municipality")
-            or address.get("county")
-            or "Not identified"
-        )
-
-        region = (
-            address.get("state")
-            or address.get("region")
-            or "Not identified"
-        )
-
-        country = address.get("country") or "Not identified"
-
-        return jsonify({
-            "success": True,
-            "place": place,
-            "district": district,
-            "region": region,
-            "country": country,
-            "provider": "© OpenStreetMap contributors"
-        })
-
-    except requests.RequestException:
-        return jsonify({
-            "success": False,
-            "error": "The map service could not be reached. Try again."
-        }), 502
-
-    except (ValueError, TypeError):
-        return jsonify({
-            "success": False,
-            "error": "The map service returned an unreadable result."
-        }), 502
 
 
 @app.route("/osint", methods=["GET", "POST"])
