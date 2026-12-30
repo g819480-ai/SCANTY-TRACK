@@ -1,15 +1,19 @@
 
 import os
+
 import psycopg
 from psycopg.rows import dict_row
 
 
 def database_url():
     value = os.environ.get("DATABASE_URL", "").strip()
+
     if not value:
         raise RuntimeError("DATABASE_URL is not configured.")
+
     if value.startswith("postgres://"):
         value = "postgresql://" + value[len("postgres://"):]
+
     return value
 
 
@@ -55,6 +59,38 @@ def init_db():
         )
         """,
         """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS visitor_consented_at TIMESTAMPTZ
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_country TEXT
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_region TEXT
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_city TEXT
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_latitude DOUBLE PRECISION
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_longitude DOUBLE PRECISION
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_isp TEXT
+        """,
+        """
+        ALTER TABLE location_shares
+        ADD COLUMN IF NOT EXISTS ip_updated_at TIMESTAMPTZ
+        """,
+        """
         CREATE INDEX IF NOT EXISTS location_shares_case_idx
         ON location_shares(case_reference)
         """,
@@ -81,10 +117,15 @@ def create_case(item):
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """,
                 (
-                    item["reference"], item["contact"],
-                    item["phone"], item["brand"], item["model"],
-                    item["imei"], item["last_area"],
-                    item["last_seen"], item["details"]
+                    item["reference"],
+                    item["contact"],
+                    item["phone"],
+                    item["brand"],
+                    item["model"],
+                    item["imei"],
+                    item["last_area"],
+                    item["last_seen"],
+                    item["details"]
                 )
             )
 
@@ -130,7 +171,12 @@ def create_share(share_id, case_reference, token_hash, expires_at):
                 (share_id, case_reference, token_hash, expires_at)
                 VALUES (%s,%s,%s,%s)
                 """,
-                (share_id, case_reference, token_hash, expires_at)
+                (
+                    share_id,
+                    case_reference,
+                    token_hash,
+                    expires_at
+                )
             )
 
 
@@ -160,7 +206,68 @@ def get_share(share_id):
             return cur.fetchone()
 
 
-def update_share_location(share_id, latitude, longitude, accuracy):
+def list_shares_for_case(case_reference):
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM location_shares
+                WHERE case_reference = %s
+                ORDER BY created_at DESC
+                """,
+                (case_reference,)
+            )
+            return cur.fetchall()
+
+
+def record_ip_estimate(
+    share_id,
+    country,
+    region,
+    city,
+    latitude,
+    longitude,
+    isp
+):
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE location_shares
+                SET visitor_consented_at = COALESCE(
+                        visitor_consented_at, NOW()
+                    ),
+                    ip_country = %s,
+                    ip_region = %s,
+                    ip_city = %s,
+                    ip_latitude = %s,
+                    ip_longitude = %s,
+                    ip_isp = %s,
+                    ip_updated_at = NOW()
+                WHERE share_id = %s
+                  AND stopped_at IS NULL
+                  AND expires_at > NOW()
+                """,
+                (
+                    country,
+                    region,
+                    city,
+                    latitude,
+                    longitude,
+                    isp,
+                    share_id
+                )
+            )
+            return cur.rowcount == 1
+
+
+def update_share_location(
+    share_id,
+    latitude,
+    longitude,
+    accuracy
+):
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -175,7 +282,12 @@ def update_share_location(share_id, latitude, longitude, accuracy):
                   AND stopped_at IS NULL
                   AND expires_at > NOW()
                 """,
-                (latitude, longitude, accuracy, share_id)
+                (
+                    latitude,
+                    longitude,
+                    accuracy,
+                    share_id
+                )
             )
             return cur.rowcount == 1
 
@@ -190,9 +302,17 @@ def stop_share(share_id):
                     latitude = NULL,
                     longitude = NULL,
                     accuracy = NULL,
-                    location_updated_at = NULL
+                    location_updated_at = NULL,
+                    ip_country = NULL,
+                    ip_region = NULL,
+                    ip_city = NULL,
+                    ip_latitude = NULL,
+                    ip_longitude = NULL,
+                    ip_isp = NULL,
+                    ip_updated_at = NULL
                 WHERE share_id = %s
                   AND stopped_at IS NULL
                 """,
                 (share_id,)
             )
+            return cur.rowcount == 1
