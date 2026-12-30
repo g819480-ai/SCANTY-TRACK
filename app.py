@@ -6,6 +6,7 @@ import ipaddress
 import secrets
 import hmac
 import socket
+from math import isfinite
 from datetime import datetime, timezone
 from functools import wraps
 from urllib.parse import quote
@@ -18,7 +19,7 @@ from phonenumbers import carrier, geocoder, number_type, PhoneNumberType
 
 from flask import (
     Flask, request, session, redirect, url_for,
-    render_template_string, send_file, abort
+    render_template_string, send_file, abort, jsonify
 )
 
 from stolen_investigation import stolen_bp
@@ -354,7 +355,7 @@ def email():
         check_csrf()
         address = request.form.get("email", "").strip()
 
-        if not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", address):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
             error = "Enter a valid email format."
         else:
             domain = address.rsplit("@", 1)[1].lower()
@@ -373,7 +374,7 @@ def email():
 
                 results.append((
                     "MX records",
-                    "\\n".join(f"{priority} — {host}" for priority, host in mx)
+                    "\n".join(f"{priority} — {host}" for priority, host in mx)
                 ))
 
             except Exception:
@@ -578,15 +579,17 @@ def gps():
 
     </div>
 
-    <h3>GPS Device Test</h3>
+    <h3>GPS Device Test & Place Identification</h3>
 
     <p>
     This reads the GPS position of the device currently
-    opening SCANTY TRACK. It does not locate another phone.
+    opening SCANTY TRACK. After you approve the browser's
+    location request, SCANTY TRACK can identify the nearest
+    mapped place using those coordinates.
     </p>
 
-    <button type="button" onclick="getLocation()">
-        Read Current Device GPS
+    <button type="button" id="gpsbutton" onclick="getLocation()">
+        Read GPS & Identify Place
     </button>
 
     <div id="gpsresult" class="gps-result" aria-live="polite">
@@ -595,16 +598,24 @@ def gps():
 
     <div class="recovery-warning">
         <strong>Location information:</strong>
-        Real GPS coordinates must come from the device or
-        an authorized location service. SCANTY TRACK cannot
-        independently force a missing phone to reveal its
-        GPS position. Never enter your Google or Apple
-        password into this platform.
+        You must approve the browser's location request.
+        Coordinates are sent to SCANTY TRACK and OpenStreetMap
+        to identify the mapped place. The result is an estimate
+        based on map data, not proof of an exact address.
+        This does not secretly locate another phone or bypass
+        its security. Never enter your Google or Apple password
+        into this platform.
     </div>
 
+    <p class="muted">
+    Place identification uses OpenStreetMap data.
+    © OpenStreetMap contributors.
+    </p>
+
     <script>
-    function getLocation() {
+    async function getLocation() {
         const box = document.getElementById("gpsresult");
+        const button = document.getElementById("gpsbutton");
 
         if (!navigator.geolocation) {
             box.textContent =
@@ -612,41 +623,97 @@ def gps():
             return;
         }
 
-        box.textContent = "Requesting device location...";
+        button.disabled = true;
+        button.textContent = "Reading GPS...";
+        box.textContent = "Requesting device location permission...";
 
         navigator.geolocation.getCurrentPosition(
-            function(position) {
+            async function(position) {
                 const latitude = position.coords.latitude;
                 const longitude = position.coords.longitude;
                 const accuracy = position.coords.accuracy;
 
-                box.replaceChildren();
+                box.textContent =
+                    "GPS received. Identifying the nearest mapped place...";
 
-                const details = document.createElement("p");
+                try {
+                    const response = await fetch("/reverse-geocode", {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify({
+                            latitude: latitude,
+                            longitude: longitude
+                        })
+                    });
 
-                details.textContent =
-                    "Latitude: " + latitude +
-                    "\\nLongitude: " + longitude +
-                    "\\nAccuracy: approximately " +
-                    Math.round(accuracy) + " metres.";
+                    const data = await response.json();
 
-                const map = document.createElement("a");
+                    box.replaceChildren();
 
-                map.href =
-                    "https://www.google.com/maps?q=" +
-                    encodeURIComponent(latitude + "," + longitude);
+                    function addLine(label, value) {
+                        const line = document.createElement("p");
+                        const strong = document.createElement("strong");
 
-                map.target = "_blank";
-                map.rel = "noopener noreferrer";
-                map.textContent = "Open coordinates in Google Maps";
+                        strong.textContent = label + ": ";
+                        line.appendChild(strong);
+                        line.appendChild(
+                            document.createTextNode(value || "Unavailable")
+                        );
 
-                box.appendChild(details);
-                box.appendChild(map);
+                        box.appendChild(line);
+                    }
+
+                    addLine("Latitude", latitude.toFixed(6));
+                    addLine("Longitude", longitude.toFixed(6));
+                    addLine(
+                        "GPS accuracy",
+                        "Approximately " + Math.round(accuracy) + " metres"
+                    );
+
+                    if (data.success) {
+                        addLine("Nearest place", data.place);
+                        addLine("District / area", data.district);
+                        addLine("Region", data.region);
+                        addLine("Country", data.country);
+                    } else {
+                        addLine(
+                            "Place identification",
+                            data.error || "Could not identify the mapped place."
+                        );
+                    }
+
+                    const map = document.createElement("a");
+
+                    map.href =
+                        "https://www.google.com/maps?q=" +
+                        encodeURIComponent(latitude + "," + longitude);
+
+                    map.target = "_blank";
+                    map.rel = "noopener noreferrer";
+                    map.textContent = "Open actual GPS coordinates in Google Maps";
+
+                    box.appendChild(document.createElement("br"));
+                    box.appendChild(map);
+
+                } catch (error) {
+                    box.textContent =
+                        "GPS was received, but place identification failed. " +
+                        "Coordinates: " + latitude.toFixed(6) + ", " +
+                        longitude.toFixed(6);
+                } finally {
+                    button.disabled = false;
+                    button.textContent = "Read GPS & Identify Place";
+                }
             },
 
             function(error) {
                 box.textContent =
                     "GPS unavailable: " + error.message;
+
+                button.disabled = false;
+                button.textContent = "Read GPS & Identify Place";
             },
 
             {
@@ -660,6 +727,101 @@ def gps():
     """
 
     return page("Phone Recovery Centre", content)
+
+
+@app.route("/reverse-geocode", methods=["POST"])
+@login_required
+def reverse_geocode():
+    data = request.get_json(silent=True) or {}
+
+    try:
+        latitude = float(data.get("latitude"))
+        longitude = float(data.get("longitude"))
+
+        if not isfinite(latitude) or not isfinite(longitude):
+            raise ValueError()
+
+        if not -90 <= latitude <= 90:
+            raise ValueError()
+
+        if not -180 <= longitude <= 180:
+            raise ValueError()
+
+    except (TypeError, ValueError):
+        return jsonify({
+            "success": False,
+            "error": "Invalid GPS coordinates."
+        }), 400
+
+    try:
+        response = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={
+                "format": "jsonv2",
+                "lat": latitude,
+                "lon": longitude,
+                "zoom": 10,
+                "addressdetails": 1,
+                "accept-language": "en"
+            },
+            headers={
+                "User-Agent": "SCANTY-TRACK/1.0 (GPS place identification)"
+            },
+            timeout=12
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        address = result.get("address") or {}
+
+        place = (
+            address.get("city")
+            or address.get("town")
+            or address.get("village")
+            or address.get("municipality")
+            or address.get("suburb")
+            or address.get("hamlet")
+            or address.get("county")
+            or "Not identified"
+        )
+
+        district = (
+            address.get("state_district")
+            or address.get("district")
+            or address.get("municipality")
+            or address.get("county")
+            or "Not identified"
+        )
+
+        region = (
+            address.get("state")
+            or address.get("region")
+            or "Not identified"
+        )
+
+        country = address.get("country") or "Not identified"
+
+        return jsonify({
+            "success": True,
+            "place": place,
+            "district": district,
+            "region": region,
+            "country": country,
+            "provider": "© OpenStreetMap contributors"
+        })
+
+    except requests.RequestException:
+        return jsonify({
+            "success": False,
+            "error": "The map service could not be reached. Try again."
+        }), 502
+
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "error": "The map service returned an unreadable result."
+        }), 502
 
 
 @app.route("/osint", methods=["GET", "POST"])
