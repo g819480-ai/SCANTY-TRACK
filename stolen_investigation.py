@@ -3,7 +3,8 @@ import io
 import re
 import secrets
 import hmac
-from datetime import datetime, timezone
+import hashlib
+from datetime import datetime, timezone, timedelta
 
 from flask import (
     Blueprint,
@@ -13,560 +14,41 @@ from flask import (
     url_for,
     render_template_string,
     abort,
-    send_file
+    send_file,
+    jsonify
 )
+
+from track_store import (
+    init_db,
+    create_case,
+    list_cases,
+    get_case,
+    create_share,
+    get_share_by_token_hash,
+    list_shares_for_case,
+    record_ip_estimate,
+    update_share_location,
+    stop_share
+)
+
 
 stolen_bp = Blueprint("stolen_investigation", __name__)
 
+_db_initialized = False
 
-PAGE = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>Stolen Phone Investigation | SCANTY TRACK</title>
+def ensure_database():
+    global _db_initialized
 
-<style>
-:root {
-    --bg: #061426;
-    --panel: rgba(17, 39, 65, .88);
-    --panel2: #102b49;
-    --border: rgba(105, 169, 220, .19);
-    --blue: #20a9f5;
-    --blue2: #087cc4;
-    --text: #edf6ff;
-    --muted: #91abc5;
-    --green: #39d6a1;
-    --red: #ff7777;
-}
+    if not _db_initialized:
+        init_db()
+        _db_initialized = True
 
-* {
-    box-sizing: border-box;
-}
 
-body {
-    margin: 0;
-    min-height: 100vh;
-    padding: 22px 15px 45px;
-    color: var(--text);
-    background:
-        radial-gradient(ellipse at 15% 0%, #123a60 0%, transparent 42%),
-        radial-gradient(ellipse at 100% 30%, #102c4d 0%, transparent 40%),
-        var(--bg);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
-}
-
-a {
-    color: #65c5ff;
-    text-decoration: none;
-}
-
-a:hover {
-    color: white;
-}
-
-.container {
-    width: 100%;
-    max-width: 850px;
-    margin: auto;
-}
-
-.nav {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 14px;
-    margin-bottom: 28px;
-}
-
-.brand {
-    font-size: 20px;
-    font-weight: 850;
-    letter-spacing: 1.2px;
-}
-
-.brand span {
-    color: var(--blue);
-}
-
-.navlinks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 17px;
-    font-size: 13px;
-}
-
-.hero {
-    margin-bottom: 23px;
-}
-
-.eyebrow {
-    color: var(--blue);
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-}
-
-.hero h1 {
-    margin: 9px 0;
-    font-size: clamp(25px, 5vw, 36px);
-    letter-spacing: -.8px;
-}
-
-.hero p {
-    color: var(--muted);
-    line-height: 1.65;
-    font-size: 14px;
-    max-width: 620px;
-}
-
-.card {
-    background: linear-gradient(
-        145deg,
-        rgba(21, 48, 78, .96),
-        rgba(10, 28, 49, .96)
-    );
-    border: 1px solid var(--border);
-    border-radius: 19px;
-    padding: 22px;
-    margin-bottom: 20px;
-    box-shadow: 0 15px 45px rgba(0, 0, 0, .17);
-}
-
-.card-heading {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 8px;
-}
-
-.card h2 {
-    font-size: 18px;
-    margin: 0;
-}
-
-.optional {
-    font-size: 10px;
-    color: var(--green);
-    border: 1px solid rgba(57, 214, 161, .3);
-    background: rgba(57, 214, 161, .08);
-    padding: 6px 9px;
-    border-radius: 20px;
-    white-space: nowrap;
-}
-
-.description {
-    color: var(--muted);
-    font-size: 13px;
-    line-height: 1.6;
-    margin: 8px 0 20px;
-}
-
-.fields {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 17px;
-}
-
-.field {
-    min-width: 0;
-}
-
-.field.full {
-    grid-column: 1 / -1;
-}
-
-label {
-    display: block;
-    color: #dcecff;
-    font-size: 12px;
-    font-weight: 700;
-    margin-bottom: 8px;
-}
-
-input, textarea {
-    display: block;
-    width: 100%;
-    border: 1px solid rgba(133, 176, 215, .19);
-    border-radius: 10px;
-    background: rgba(3, 17, 32, .65);
-    color: white;
-    padding: 13px 14px;
-    font-size: 14px;
-    outline: none;
-    font-family: inherit;
-    transition: border .2s, box-shadow .2s;
-}
-
-input:focus, textarea:focus {
-    border-color: var(--blue);
-    box-shadow: 0 0 0 3px rgba(32, 169, 245, .12);
-}
-
-input::placeholder, textarea::placeholder {
-    color: #718ba5;
-}
-
-input[type="datetime-local"] {
-    color-scheme: dark;
-}
-
-textarea {
-    resize: vertical;
-    min-height: 125px;
-    line-height: 1.6;
-}
-
-.hint {
-    color: var(--muted);
-    font-size: 11px;
-    margin-top: 7px;
-    line-height: 1.5;
-}
-
-.submit {
-    width: 100%;
-    border: 0;
-    border-radius: 11px;
-    padding: 15px;
-    margin-top: 21px;
-    background: linear-gradient(100deg, #087fc8, #20a9f5);
-    color: white;
-    font-size: 14px;
-    font-weight: 800;
-    cursor: pointer;
-    box-shadow: 0 8px 22px rgba(0, 133, 220, .19);
-}
-
-.submit:active {
-    transform: scale(.99);
-}
-
-.notice {
-    border: 1px solid rgba(32, 169, 245, .2);
-    background: rgba(32, 169, 245, .07);
-    color: #b9ddfa;
-    padding: 13px;
-    border-radius: 11px;
-    font-size: 12px;
-    line-height: 1.6;
-    margin-top: 18px;
-}
-
-.error {
-    border: 1px solid rgba(255, 119, 119, .35);
-    background: rgba(255, 119, 119, .08);
-    color: #ffb0b0;
-    padding: 13px;
-    border-radius: 10px;
-    margin-bottom: 15px;
-    font-size: 13px;
-}
-
-.success {
-    border: 1px solid rgba(57, 214, 161, .3);
-    background: rgba(57, 214, 161, .08);
-    padding: 17px;
-    border-radius: 13px;
-    margin-bottom: 18px;
-}
-
-.success strong {
-    color: var(--green);
-    font-size: 15px;
-}
-
-.reference {
-    font-size: 23px;
-    font-weight: 850;
-    letter-spacing: 1.5px;
-    margin: 9px 0;
-    overflow-wrap: anywhere;
-}
-
-.download {
-    display: inline-block;
-    margin-top: 12px;
-    background: rgba(32, 169, 245, .15);
-    border: 1px solid rgba(32, 169, 245, .28);
-    padding: 10px 13px;
-    border-radius: 9px;
-    font-size: 12px;
-    font-weight: 700;
-}
-
-.section-title {
-    margin: 28px 0 14px;
-    font-size: 17px;
-}
-
-.case {
-    background: rgba(5, 20, 37, .65);
-    border: 1px solid var(--border);
-    border-radius: 13px;
-    padding: 16px;
-    margin-top: 12px;
-}
-
-.case-top {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.case-ref {
-    font-weight: 800;
-    color: #6bc9ff;
-}
-
-.case-date {
-    font-size: 11px;
-    color: var(--muted);
-}
-
-.case-details {
-    color: #c3d6e9;
-    font-size: 12px;
-    line-height: 1.7;
-    margin-top: 10px;
-}
-
-.empty {
-    border: 1px dashed rgba(133, 176, 215, .25);
-    color: var(--muted);
-    text-align: center;
-    padding: 25px 12px;
-    border-radius: 13px;
-    font-size: 13px;
-}
-
-.footer {
-    text-align: center;
-    color: #718ba5;
-    font-size: 11px;
-    line-height: 1.7;
-    margin-top: 30px;
-}
-
-@media(max-width: 560px) {
-    body {
-        padding: 17px 13px 35px;
-    }
-
-    .nav {
-        align-items: flex-start;
-        flex-direction: column;
-    }
-
-    .navlinks {
-        gap: 14px;
-    }
-
-    .card {
-        padding: 17px;
-        border-radius: 15px;
-    }
-
-    .fields {
-        grid-template-columns: 1fr;
-        gap: 15px;
-    }
-
-    .field.full {
-        grid-column: auto;
-    }
-
-    .hero h1 {
-        font-size: 27px;
-    }
-}
-</style>
-</head>
-
-<body>
-<div class="container">
-
-<header class="nav">
-    <div class="brand">SCANTY <span>TRACK</span></div>
-
-    <nav class="navlinks">
-        <a href="/">Dashboard</a>
-        <a href="/reports">Reports</a>
-        <a href="/logout">Sign out</a>
-    </nav>
-</header>
-
-<section class="hero">
-    <div class="eyebrow">Investigation module 08</div>
-    <h1>Stolen Phone Investigation</h1>
-    <p>
-        Create a recovery case, organize available information and
-        prepare an investigation report. You can start even when the
-        IMEI is unavailable.
-    </p>
-</section>
-
-<section class="card">
-
-    <div class="card-heading">
-        <h2>New investigation case</h2>
-        <span class="optional">IMEI OPTIONAL</span>
-    </div>
-
-    <p class="description">
-        Enter the information currently available. You can leave
-        unknown details blank and update your investigation records later.
-    </p>
-
-    {% if error %}
-    <div class="error">{{ error }}</div>
-    {% endif %}
-
-    {% if created %}
-    <div class="success">
-        <strong>Investigation case created</strong>
-        <div class="reference">{{ created }}</div>
-        <div class="hint">Keep this reference number for your records.</div>
-        <a class="download"
-           href="{{ url_for('stolen_investigation.download_case', reference=created) }}">
-           Download case report
-        </a>
-    </div>
-    {% endif %}
-
-    <form method="POST">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-
-        <div class="fields">
-
-            <div class="field">
-                <label for="contact">Victim contact number</label>
-                <input id="contact" name="contact" type="tel"
-                       maxlength="30" placeholder="+233..."
-                       value="{{ fields.contact }}">
-            </div>
-
-            <div class="field">
-                <label for="phone">Number used in missing phone</label>
-                <input id="phone" name="phone" type="tel"
-                       maxlength="30" placeholder="+233..."
-                       value="{{ fields.phone }}">
-            </div>
-
-            <div class="field">
-                <label for="brand">Phone brand</label>
-                <input id="brand" name="brand" maxlength="60"
-                       placeholder="Samsung, Apple, Tecno..."
-                       value="{{ fields.brand }}">
-            </div>
-
-            <div class="field">
-                <label for="model">Phone model</label>
-                <input id="model" name="model" maxlength="80"
-                       placeholder="e.g. Samsung Galaxy A15"
-                       value="{{ fields.model }}">
-            </div>
-
-            <div class="field full">
-                <label for="imei">IMEI number</label>
-                <input id="imei" name="imei" inputmode="numeric"
-                       maxlength="16" placeholder="Enter IMEI if available"
-                       value="{{ fields.imei }}">
-                <div class="hint">
-                    Don't know the IMEI? Leave this field empty and continue.
-                </div>
-            </div>
-
-            <div class="field">
-                <label for="last_area">Last known area</label>
-                <input id="last_area" name="last_area" maxlength="120"
-                       placeholder="Town, neighbourhood or landmark"
-                       value="{{ fields.last_area }}">
-            </div>
-
-            <div class="field">
-                <label for="last_seen">When was it last seen?</label>
-                <input id="last_seen" name="last_seen"
-                       type="datetime-local"
-                       value="{{ fields.last_seen }}">
-            </div>
-
-            <div class="field full">
-                <label for="details">Incident description and evidence</label>
-                <textarea id="details" name="details" maxlength="2000"
-                          placeholder="Describe what happened, where the phone went missing, and any available evidence.">{{ fields.details }}</textarea>
-                <div class="hint">
-                    Maximum 2,000 characters. Avoid including passwords
-                    or account recovery codes.
-                </div>
-            </div>
-
-        </div>
-
-        <button class="submit" type="submit">
-            Create Investigation Case →
-        </button>
-    </form>
-
-    <div class="notice">
-        <strong>Important:</strong> This form records information supplied
-        by the investigator. It does not independently locate a phone,
-        verify ownership or identify a suspect. Contact the mobile operator
-        and appropriate authorities for lawful network-level assistance.
-    </div>
-
-</section>
-
-<section>
-    <h2 class="section-title">Recent investigation cases</h2>
-
-    {% for item in cases %}
-    <div class="case">
-        <div class="case-top">
-            <span class="case-ref">{{ item.reference }}</span>
-            <span class="case-date">{{ item.created }}</span>
-        </div>
-
-        <div class="case-details">
-            <strong>{{ item.brand or "Unknown brand" }}
-            {{ item.model or "" }}</strong><br>
-            Last known area: {{ item.last_area or "Not provided" }}<br>
-            IMEI: {{ "Provided" if item.imei else "Not provided" }}
-        </div>
-
-        <a class="download"
-           href="{{ url_for('stolen_investigation.download_case', reference=item.reference) }}">
-           Download report
-        </a>
-    </div>
-    {% else %}
-    <div class="empty">
-        No investigation cases yet.<br>
-        Your newly created cases will appear here.
-    </div>
-    {% endfor %}
-</section>
-
-<footer class="footer">
-    SCANTY TRACK · Digital Investigation Platform<br>
-    Protect evidence. Record facts. Support lawful recovery.
-</footer>
-
-</div>
-</body>
-</html>
-"""
-
-
-def case_csrf():
+def csrf_token():
     if "csrf" not in session:
         session["csrf"] = secrets.token_hex(24)
+
     return session["csrf"]
 
 
@@ -578,10 +60,415 @@ def verify_csrf():
         abort(400, "Invalid form submission. Reload and try again.")
 
 
+def token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def load_valid_share(token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,100}", token or ""):
+        return None
+
+    share = get_share_by_token_hash(token_hash(token))
+
+    if not share:
+        return None
+
+    if share.get("stopped_at"):
+        return None
+
+    if share["expires_at"] <= datetime.now(timezone.utc):
+        return None
+
+    return share
+
+
 @stolen_bp.before_request
-def require_dashboard_login():
+def protect_investigation():
+    ensure_database()
+
+    # Recovery links are public, but the investigator dashboard is private.
+    if request.path.startswith("/share/"):
+        return None
+
     if not session.get("authenticated"):
         return redirect(url_for("login"))
+
+
+PAGE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCANTY TRACK Investigation</title>
+<style>
+*{box-sizing:border-box}
+body{
+    margin:0;padding:20px;background:#061426;color:#edf6ff;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif
+}
+.container{max-width:850px;margin:auto}
+a{color:#65c5ff;text-decoration:none}
+.nav{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap}
+.card{
+    background:#102b49;border:1px solid #23415f;
+    border-radius:15px;padding:20px;margin:17px 0
+}
+h1,h2{color:#38bdf8}
+p{line-height:1.6;color:#c1d4e8}
+label{display:block;margin-top:14px;color:#d8eafa}
+input,textarea,button{
+    display:block;width:100%;padding:13px;margin-top:8px;
+    border:0;border-radius:9px;font-size:15px
+}
+input,textarea{background:#eaf2fa;color:#102033}
+textarea{min-height:100px}
+button{background:#0284c7;color:white;font-weight:bold;cursor:pointer}
+button.secondary{background:#23415f}
+.case{background:#091d32;border:1px solid #23415f;
+    padding:16px;border-radius:12px;margin-top:12px}
+.notice{
+    padding:14px;border:1px solid #315675;
+    border-radius:10px;background:#172e45;color:#cce6ff
+}
+.success{padding:14px;background:#123d35;border-radius:10px}
+.error{color:#ffaaaa}
+.linkbox{overflow-wrap:anywhere;background:#071426;padding:12px;border-radius:8px}
+small{color:#a8bfd6}
+</style>
+</head>
+<body>
+<div class="container">
+
+<div class="nav">
+    <h1>SCANTY TRACK</h1>
+    <p><a href="/">Dashboard</a> |
+    <a href="/reports">Reports</a> |
+    <a href="/logout">Sign out</a></p>
+</div>
+
+<div class="card">
+<h2>Stolen Phone Investigation</h2>
+<p>Create a case and generate a recovery link that clearly explains
+what information the visitor may choose to share.</p>
+
+{% if error %}
+<p class="error">{{ error }}</p>
+{% endif %}
+
+{% if created %}
+<div class="success">
+<strong>Case created: {{ created }}</strong>
+</div>
+{% endif %}
+
+{% if share_link %}
+<div class="notice">
+<strong>Recovery link created</strong>
+<p class="linkbox" id="shareurl">{{ share_link }}</p>
+<button type="button" onclick="copyShare()">Copy recovery link</button>
+<small>This link expires seven days after creation.</small>
+</div>
+{% endif %}
+
+<form method="POST">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+
+<label>Victim contact number</label>
+<input name="contact" maxlength="30" placeholder="+233...">
+
+<label>Number used in missing phone</label>
+<input name="phone" maxlength="30" placeholder="+233...">
+
+<label>Phone brand</label>
+<input name="brand" maxlength="60" placeholder="Samsung, Apple, Tecno...">
+
+<label>Phone model</label>
+<input name="model" maxlength="80" placeholder="Phone model">
+
+<label>IMEI (optional)</label>
+<input name="imei" inputmode="numeric" maxlength="16"
+       placeholder="14 to 16 digits">
+
+<label>Last known area</label>
+<input name="last_area" maxlength="120"
+       placeholder="Town, neighbourhood or landmark">
+
+<label>When was it last seen?</label>
+<input name="last_seen" type="datetime-local">
+
+<label>Incident description and evidence</label>
+<textarea name="details" maxlength="2000"
+placeholder="Describe what happened. Do not enter passwords or recovery codes."></textarea>
+
+<button type="submit">Create Investigation Case</button>
+</form>
+</div>
+
+<h2>Investigation Cases</h2>
+
+{% for item in cases %}
+<div class="case">
+<strong>{{ item.reference }}</strong>
+<p>{{ item.brand or "Unknown brand" }}
+{{ item.model or "" }}</p>
+<p>Phone: {{ item.phone or "Not provided" }}</p>
+<p>Last known area: {{ item.last_area or "Not provided" }}</p>
+<p>IMEI: {{ "Provided" if item.imei else "Not provided" }}</p>
+
+<form method="POST"
+      action="{{ url_for('stolen_investigation.create_recovery_link', reference=item.reference) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">Create Recovery Link</button>
+</form>
+
+<a href="{{ url_for('stolen_investigation.download_case', reference=item.reference) }}">
+Download case report
+</a>
+
+{% for share in shares.get(item.reference, []) %}
+<p><small>
+Recovery link created:
+{{ share.created_at.strftime("%Y-%m-%d %H:%M UTC") }}
+{% if share.stopped_at %} — Stopped
+{% elif share.expires_at <= now %} — Expired
+{% else %} — Active{% endif %}
+</small></p>
+{% endfor %}
+</div>
+{% else %}
+<div class="card">No investigation cases yet.</div>
+{% endfor %}
+
+</div>
+
+<script>
+function copyShare() {
+    const value = document.getElementById("shareurl").textContent;
+    navigator.clipboard.writeText(value)
+        .then(() => alert("Recovery link copied."));
+}
+</script>
+</body>
+</html>
+"""
+
+
+SHARE_PAGE = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location Information | SCANTY TRACK</title>
+<style>
+*{box-sizing:border-box}
+body{
+    margin:0;padding:20px;background:#061426;color:#edf6ff;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif
+}
+main{max-width:600px;margin:35px auto}
+.card{
+    background:#102b49;border:1px solid #23415f;
+    border-radius:16px;padding:22px;margin:15px 0
+}
+h1,h2{color:#38bdf8}
+p{line-height:1.7;color:#c1d4e8}
+button{
+    width:100%;padding:14px;margin-top:12px;border:0;
+    border-radius:9px;background:#0284c7;color:white;
+    font-size:15px;font-weight:bold
+}
+button.secondary{background:#23415f}
+.result{
+    background:#071426;padding:14px;border-radius:9px;
+    margin-top:14px;overflow-wrap:anywhere;line-height:1.8
+}
+.notice{
+    background:#172e45;border:1px solid #315675;
+    padding:14px;border-radius:10px
+}
+small{color:#a8bfd6}
+a{color:#65c5ff}
+</style>
+</head>
+<body>
+<main>
+<div class="card">
+<h1>SCANTY TRACK</h1>
+<h2>Device Recovery Location Sharing</h2>
+
+<p>
+You have received a link connected to a missing-device investigation.
+Before continuing, please review what sharing your location information
+means.
+</p>
+
+<div class="notice">
+<strong>What may be shared:</strong>
+<ul>
+<li>An approximate network location, such as country, region and city,
+using your IP address.</li>
+<li>GPS latitude and longitude only if you separately allow your browser
+to access your location.</li>
+<li>The date and time the information is submitted.</li>
+</ul>
+
+<p>
+The IP estimate is not exact GPS and may identify the network provider's
+location rather than your actual location. The IP lookup provider receives
+your IP address to calculate its estimate. SCANTY TRACK stores the
+approximate location fields, not your raw IP address.
+</p>
+
+<p>
+Your information is submitted to the SCANTY TRACK investigation record.
+Do not continue unless you understand and agree.
+</p>
+</div>
+
+<button id="agree" type="button" onclick="shareIP()">
+I understand and agree to share an IP-based estimate
+</button>
+
+<button id="gps" class="secondary" type="button"
+        onclick="shareGPS()" hidden>
+Also share my GPS location
+</button>
+
+<div id="result" class="result" aria-live="polite">
+No location information has been submitted.
+</div>
+
+<p><small>
+GPS sharing is optional. You can close this page without sharing.
+SCANTY TRACK does not override device or browser security settings.
+</small></p>
+</div>
+</main>
+
+<script>
+const token = {{ token|tojson }};
+const resultBox = document.getElementById("result");
+const agreeButton = document.getElementById("agree");
+const gpsButton = document.getElementById("gps");
+
+async function shareIP() {
+    agreeButton.disabled = true;
+    resultBox.textContent = "Requesting approximate network location...";
+
+    try {
+        const response = await fetch("https://ipwho.is/", {
+            cache: "no-store"
+        });
+
+        if (!response.ok) {
+            throw new Error("Location provider unavailable.");
+        }
+
+        const data = await response.json();
+
+        if (!data.success) {
+            throw new Error("The provider could not estimate this network location.");
+        }
+
+        const connection = data.connection || {};
+
+        const payload = {
+            country: data.country || "",
+            region: data.region || "",
+            city: data.city || "",
+            latitude: data.latitude,
+            longitude: data.longitude,
+            isp: connection.isp || ""
+        };
+
+        const saved = await fetch("/share/" + encodeURIComponent(token) + "/ip", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(payload)
+        });
+
+        const savedData = await saved.json();
+
+        if (!saved.ok || !savedData.success) {
+            throw new Error(savedData.error || "Could not save the estimate.");
+        }
+
+        resultBox.textContent =
+            "Your approximate IP-based location was submitted.\\n" +
+            "Country: " + (payload.country || "Unavailable") + "\\n" +
+            "Region: " + (payload.region || "Unavailable") + "\\n" +
+            "City: " + (payload.city || "Unavailable") + "\\n" +
+            "This is a network estimate, not GPS.";
+
+        gpsButton.hidden = false;
+
+    } catch (error) {
+        resultBox.textContent = error.message;
+        agreeButton.disabled = false;
+    }
+}
+
+async function shareGPS() {
+    if (!navigator.geolocation) {
+        resultBox.textContent = "GPS is not supported by this browser.";
+        return;
+    }
+
+    gpsButton.disabled = true;
+    resultBox.textContent = "Requesting browser GPS permission...";
+
+    navigator.geolocation.getCurrentPosition(
+        async function(position) {
+            try {
+                const response = await fetch(
+                    "/share/" + encodeURIComponent(token) + "/gps",
+                    {
+                        method: "POST",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({
+                            latitude: position.coords.latitude,
+                            longitude: position.coords.longitude,
+                            accuracy: position.coords.accuracy
+                        })
+                    }
+                );
+
+                const data = await response.json();
+
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "GPS submission failed.");
+                }
+
+                resultBox.textContent =
+                    "GPS coordinates submitted.\\n" +
+                    "Latitude: " + position.coords.latitude + "\\n" +
+                    "Longitude: " + position.coords.longitude + "\\n" +
+                    "Accuracy: approximately " +
+                    Math.round(position.coords.accuracy) + " metres.";
+
+            } catch (error) {
+                resultBox.textContent = error.message;
+                gpsButton.disabled = false;
+            }
+        },
+        function(error) {
+            resultBox.textContent =
+                "GPS was not shared: " + error.message;
+            gpsButton.disabled = false;
+        },
+        {
+            enableHighAccuracy: true,
+            timeout: 20000,
+            maximumAge: 0
+        }
+    );
+}
+</script>
+</body>
+</html>
+"""
 
 
 @stolen_bp.route("/investigation", methods=["GET", "POST"])
@@ -599,7 +486,7 @@ def investigation():
 
     error = ""
     created = ""
-    cases = session.get("stolen_cases", [])
+    share_link = ""
 
     if request.method == "POST":
         verify_csrf()
@@ -607,12 +494,10 @@ def investigation():
         for key in fields:
             fields[key] = request.form.get(key, "").strip()
 
-        if not any(fields[k] for k in (
+        if not any(fields[key] for key in (
             "phone", "brand", "model", "last_area", "details"
         )):
-            error = (
-                "Enter at least one phone detail or incident description."
-            )
+            error = "Enter at least one phone detail or incident description."
 
         elif fields["imei"] and not re.fullmatch(
             r"[0-9]{14,16}", fields["imei"]
@@ -620,60 +505,220 @@ def investigation():
             error = "IMEI must contain 14 to 16 digits, or leave it blank."
 
         else:
-            reference = "ST-" + secrets.token_hex(4).upper()
+            created = "ST-" + secrets.token_hex(4).upper()
 
-            item = {
-                "reference": reference,
-                "created": datetime.now(timezone.utc).strftime(
-                    "%Y-%m-%d %H:%M UTC"
-                ),
+            create_case({
+                "reference": created,
                 **fields
-            }
-
-            cases = (cases + [item])[-5:]
-            session["stolen_cases"] = cases
-            created = reference
+            })
 
             fields = {
-                "contact": "",
-                "phone": "",
-                "brand": "",
-                "model": "",
-                "imei": "",
-                "last_area": "",
-                "last_seen": "",
-                "details": ""
+                key: "" for key in fields
             }
+
+    cases = list_cases()
+
+    shares = {
+        item["reference"]: list_shares_for_case(item["reference"])
+        for item in cases
+    }
 
     return render_template_string(
         PAGE,
-        csrf=case_csrf(),
+        csrf=csrf_token(),
         error=error,
         created=created,
+        share_link=share_link,
         cases=cases,
-        fields=fields
+        shares=shares,
+        fields=fields,
+        now=datetime.now(timezone.utc)
     )
+
+
+@stolen_bp.route(
+    "/investigation/<reference>/share",
+    methods=["POST"]
+)
+def create_recovery_link(reference):
+    verify_csrf()
+
+    item = get_case(reference)
+
+    if not item:
+        abort(404, "Investigation case not found.")
+
+    token = secrets.token_urlsafe(36)
+    share_id = "SH-" + secrets.token_hex(8).upper()
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+
+    create_share(
+        share_id,
+        reference,
+        token_hash(token),
+        expires_at
+    )
+
+    cases = list_cases()
+
+    shares = {
+        case["reference"]: list_shares_for_case(case["reference"])
+        for case in cases
+    }
+
+    return render_template_string(
+        PAGE,
+        csrf=csrf_token(),
+        error="",
+        created="",
+        share_link=url_for(
+            "stolen_investigation.public_share",
+            token=token,
+            _external=True
+        ),
+        cases=cases,
+        shares=shares,
+        fields={},
+        now=datetime.now(timezone.utc)
+    )
+
+
+@stolen_bp.route("/share/<token>", methods=["GET"])
+def public_share(token):
+    share = load_valid_share(token)
+
+    if not share:
+        return "This recovery link is invalid, stopped or expired.", 404
+
+    return render_template_string(
+        SHARE_PAGE,
+        token=token
+    )
+
+
+@stolen_bp.route("/share/<token>/ip", methods=["POST"])
+def submit_ip_estimate(token):
+    share = load_valid_share(token)
+
+    if not share:
+        return jsonify(
+            success=False,
+            error="This recovery link is invalid, stopped or expired."
+        ), 404
+
+    data = request.get_json(silent=True) or {}
+
+    country = str(data.get("country", ""))[:100]
+    region = str(data.get("region", ""))[:120]
+    city = str(data.get("city", ""))[:120]
+    isp = str(data.get("isp", ""))[:160]
+
+    try:
+        latitude = float(data["latitude"])
+        longitude = float(data["longitude"])
+
+        if not (-90 <= latitude <= 90):
+            raise ValueError()
+
+        if not (-180 <= longitude <= 180):
+            raise ValueError()
+
+    except (KeyError, TypeError, ValueError):
+        return jsonify(
+            success=False,
+            error="The location provider returned invalid coordinates."
+        ), 400
+
+    saved = record_ip_estimate(
+        share["share_id"],
+        country,
+        region,
+        city,
+        latitude,
+        longitude,
+        isp
+    )
+
+    if not saved:
+        return jsonify(
+            success=False,
+            error="The recovery link is no longer active."
+        ), 410
+
+    return jsonify(success=True)
+
+
+@stolen_bp.route("/share/<token>/gps", methods=["POST"])
+def submit_gps_location(token):
+    share = load_valid_share(token)
+
+    if not share:
+        return jsonify(
+            success=False,
+            error="This recovery link is invalid, stopped or expired."
+        ), 404
+
+    data = request.get_json(silent=True) or {}
+
+    try:
+        latitude = float(data["latitude"])
+        longitude = float(data["longitude"])
+        accuracy = float(data["accuracy"])
+
+        if not (-90 <= latitude <= 90):
+            raise ValueError()
+
+        if not (-180 <= longitude <= 180):
+            raise ValueError()
+
+        if not (0 < accuracy <= 100000):
+            raise ValueError()
+
+    except (KeyError, TypeError, ValueError):
+        return jsonify(
+            success=False,
+            error="Invalid GPS coordinates or accuracy."
+        ), 400
+
+    saved = update_share_location(
+        share["share_id"],
+        latitude,
+        longitude,
+        accuracy
+    )
+
+    if not saved:
+        return jsonify(
+            success=False,
+            error="The recovery link is no longer active."
+        ), 410
+
+    return jsonify(success=True)
+
+
+@stolen_bp.route("/share/<token>/stop", methods=["POST"])
+def stop_public_share(token):
+    share = load_valid_share(token)
+
+    if not share:
+        return jsonify(success=False), 404
+
+    stop_share(share["share_id"])
+
+    return jsonify(success=True)
 
 
 @stolen_bp.route("/investigation/<reference>/download")
 def download_case(reference):
-    cases = session.get("stolen_cases", [])
-
-    item = next(
-        (
-            case for case in cases
-            if case.get("reference") == reference
-        ),
-        None
-    )
+    item = get_case(reference)
 
     if not item:
-        return "Case not found in this browser session.", 404
+        return "Case not found.", 404
 
     lines = [
         "SCANTY TRACK — STOLEN PHONE INVESTIGATION",
         "Case reference: " + item["reference"],
-        "Created: " + item["created"],
+        "Created: " + item["created_at"].strftime("%Y-%m-%d %H:%M UTC"),
         "",
         "Victim contact: " + (item["contact"] or "Not provided"),
         "Phone number: " + (item["phone"] or "Not provided"),
@@ -686,9 +731,7 @@ def download_case(reference):
         "Incident description:",
         item["details"] or "Not provided",
         "",
-        "This report contains information supplied by the person",
-        "opening the case. It does not independently verify the claims.",
-        "Share relevant evidence with the appropriate authorities."
+        "This report records information supplied to SCANTY TRACK."
     ]
 
     data = io.BytesIO("\n".join(lines).encode("utf-8"))
